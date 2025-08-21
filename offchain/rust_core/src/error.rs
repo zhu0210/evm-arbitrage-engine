@@ -6,6 +6,10 @@ pub type Result<T, E = RustCoreError> = std::result::Result<T, E>;
 #[derive(Error, Debug)]
 pub enum RustCoreError {
     #[error(transparent)]
+    IoError(#[from] std::io::Error),
+    #[error(transparent)]
+    SerdeYamlError(#[from] serde_yaml::Error),
+    #[error(transparent)]
     AlloyContractError(#[from] alloy::contract::Error),
     #[error(transparent)]
     RPCError(#[from] Box<dyn std::error::Error + Send + Sync + 'static>),

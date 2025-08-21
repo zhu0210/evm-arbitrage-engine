@@ -1,0 +1,24 @@
+"0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14":
+  name: "WETH"
+  decimals: 18
+  
+"0xFF34B3d4Aee8ddCd6F9AFFFB6Fe49bD371b8a357":
+  name: "DAI"
+  decimals: 18
+  
+"0x8BEbFCBe5468F146533C182dF3DFbF5ff9BE00E2":
+  name: "USDC"
+  decimals: 6
+  
+"0xb816bB88f836EA75Ca4071B46FF285f690C43bb7":
+  name: "R2"
+  decimals: 18
+  
+"0x9e8FF356D35a2Da385C546d6Bf1D77ff85133365":
+  name: "R2USD"
+  decimals: 
+
+"0xaA8E23Fb1079EA71e0a56F48a2aA51851D8433D0":
+  name: "USDT"
+  decimals: 6
+  

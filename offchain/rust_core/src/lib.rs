@@ -7,14 +7,10 @@ pub mod utils;
 use std::{collections::HashMap, sync::Arc};
 
 use crate::{
-    IExecutor::ArbitrageSuccess,
-    base::{AMM, GraphWeightInfo, SwapStep},
-    consts::{SUSHISWAP_WETH_DAI_PAIR, UNISWAP_WETH_DAI_PAIR, WETH_ADDRESS},
-    error::{Result, RustCoreError},
-    graph::find_arbitrage_opportunity,
-    utils::{calculate_spot, get_amount_out_uniswap_v2},
+    base::{GraphWeightInfo, SwapPair, SwapStep, TokenMapper, AMM}, consts::WETH_ADDRESS, error::{Result, RustCoreError}, graph::find_arbitrage_opportunity, utils::{calculate_spot, get_amount_out_uniswap_v2}, IExecutor::ArbitrageSuccess
 };
 use alloy::{
+    dyn_abi::abi::token,
     primitives::{Address, U256, aliases::U112},
     providers::Provider,
     sol,
@@ -143,11 +139,45 @@ pub async fn execute_arbitrage(
     };
 }
 
+pub async fn get_pair_address(
+    provider: &impl Provider,
+    swap: AMM,
+    pairs: impl Iterator<Item = (Address, Address)>,
+) -> Result<Vec<SwapPair>> {
+    let all_pairs: Vec<_> = pairs
+        .map(|(token_a, token_b)| async move {
+            let factory = IUniswapV2Factory::new(swap.get_factory(), &provider);
+            factory.getPair(token_a, token_b).call().await
+        })
+        .collect();
+    let all_pairs = futures::future::join_all(all_pairs)
+        .await
+        .into_iter()
+        .filter_map(|res| match res {
+            Ok(addr) => {
+                if addr != Address::ZERO {
+                    Some(SwapPair {
+                        swap,
+                        pair_addr: addr,
+                    })
+                }
+                else {None}
+            }
+            Err(e) => {
+                eprintln!("Get Pair Address Error :{e}");
+                None
+            }
+        })
+        .collect();
+    Ok(all_pairs)
+}
+
 pub async fn get_pair(
     provider: &impl Provider,
     pair_address: Address,
 ) -> Result<(Address, Address, U112, U112, u32)> {
     let pair = IUniswapV2Pair::new(pair_address, provider);
+    // Multicall impl
     let (token0, token1, reserves) = provider
         .multicall()
         .add(pair.token0())
@@ -195,7 +225,6 @@ pub async fn get_all_pairs(
     let factory = IUniswapV2Factory::new(factory_addr, &provider);
     let all_pairs_length: usize = factory.allPairsLength().call().await?.to();
 
-    println!("{all_pairs_length}");
 
     let mut pair_addrs = Vec::with_capacity(all_pairs_length);
     for i in 0..all_pairs_length {
@@ -223,70 +252,53 @@ pub async fn get_all_pairs(
 
 pub async fn find_arbitrage(
     provider: Arc<impl Provider>,
-    pairs: &[Address],
+    pairs: &[SwapPair],
+    token_mapper: &TokenMapper,
 ) -> Result<Option<Vec<SwapStep>>> {
     let mut graph = DiGraph::<Address, GraphWeightInfo>::new();
     let mut node_map = HashMap::new();
-    // ignore input for testing
-    let (token0, token1, reserve0, reserve1, _) =
-        get_pair(&provider, UNISWAP_WETH_DAI_PAIR).await?;
+    for pair in pairs {
+        let (token0, token1, reserve0, reserve1, _) =
+            match get_pair(&provider, pair.pair_addr).await {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("{e:?}");
+                    continue;
+                }
+            };
 
-    node_map
-        .entry(token0)
-        .or_insert_with(|| graph.add_node(token0));
-    node_map
-        .entry(token1)
-        .or_insert_with(|| graph.add_node(token1));
-    graph.add_edge(
-        node_map[&token0],
-        node_map[&token1],
-        GraphWeightInfo {
-            swap: AMM::Uniswap,
-            ret: -calculate_spot(reserve0, reserve1, 18, 18).log10(),
-            reserve0: U256::from(reserve0),
-            reserve1: U256::from(reserve1),
-        },
-    );
-    graph.add_edge(
-        node_map[&token1],
-        node_map[&token0],
-        GraphWeightInfo {
-            swap: AMM::Uniswap,
-            ret: -calculate_spot(reserve1, reserve0, 18, 18).log10(),
-            reserve0: U256::from(reserve1),
-            reserve1: U256::from(reserve0),
-        },
-    );
-    println!("{:?}", Dot::new(&graph));
-    let (token0, token1, reserve0, reserve1, _) =
-        get_pair(&provider, SUSHISWAP_WETH_DAI_PAIR).await?;
-    node_map
-        .entry(token0)
-        .or_insert_with(|| graph.add_node(token0));
-    node_map
-        .entry(token1)
-        .or_insert_with(|| graph.add_node(token1));
-    graph.add_edge(
-        node_map[&token0],
-        node_map[&token1],
-        GraphWeightInfo {
-            swap: AMM::Sushiswap,
-            ret: -calculate_spot(reserve0, reserve1, 18, 18).log10(),
-            reserve0: U256::from(reserve0),
-            reserve1: U256::from(reserve1),
-        },
-    );
-    graph.add_edge(
-        node_map[&token1],
-        node_map[&token0],
-        GraphWeightInfo {
-            swap: AMM::Sushiswap,
-            ret: -calculate_spot(reserve1, reserve0, 18, 18).log10(),
-            reserve0: U256::from(reserve1),
-            reserve1: U256::from(reserve0),
-        },
-    );
-    println!("{:?}", Dot::new(&graph));
+        node_map
+            .entry(token0)
+            .or_insert_with(|| graph.add_node(token0));
+        node_map
+            .entry(token1)
+            .or_insert_with(|| graph.add_node(token1));
+
+        let reserve0_decimals = token_mapper.get_decimals(token0).unwrap();
+        let reserve1_decimals = token_mapper.get_decimals(token1).unwrap();
+        graph.add_edge(
+            node_map[&token0],
+            node_map[&token1],
+            GraphWeightInfo {
+                swap: pair.swap,
+                ret: -calculate_spot(reserve0, reserve1, reserve0_decimals, reserve1_decimals)
+                    .log10(),
+                reserve0: U256::from(reserve0),
+                reserve1: U256::from(reserve1),
+            },
+        );
+        graph.add_edge(
+            node_map[&token1],
+            node_map[&token0],
+            GraphWeightInfo {
+                swap: pair.swap,
+                ret: -calculate_spot(reserve1, reserve0, reserve1_decimals, reserve0_decimals)
+                    .log10(),
+                reserve0: U256::from(reserve1),
+                reserve1: U256::from(reserve0),
+            },
+        );
+    }
     let ring =
         find_arbitrage_opportunity(&graph, node_map[&WETH_ADDRESS], |edge| edge.weight().ret);
     let ring = ring.map(|v| {

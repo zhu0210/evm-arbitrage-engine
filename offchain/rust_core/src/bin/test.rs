@@ -6,8 +6,10 @@ use alloy::{
     signers::local::PrivateKeySigner,
 };
 use rust_core::{
-    calculate_best_input, deposit_eth, error::Result, estimate_arbitrage_gas_cost,
-    execute_arbitrage, find_arbitrage,
+    base::{AMM, TokenMapper},
+    calculate_best_input, deposit_eth,
+    error::Result,
+    estimate_arbitrage_gas_cost, execute_arbitrage, find_arbitrage, get_pair_address,
 };
 use tokio::time::interval;
 
@@ -20,16 +22,17 @@ async fn main() -> Result<()> {
             .with_call_batching()
             .connect_http(dotenv::var("INFURA_RPC").unwrap().parse().unwrap()),
     );
-
-    // let pairs = get_all_pairs(provider.clone(), UNISWAP_ADDR).await?;
-    // let mut f = tokio::fs::File::create("pairs.json").await.unwrap();
-    // let s = serde_json::to_string(&pairs).unwrap();
-    // f.write_all(s.as_bytes()).await.unwrap();
+    let token_mapper = TokenMapper::load_tokens_from_yaml(dotenv::var("TOKEN_CONFIG_FILE").unwrap())?;
 
     let mut step = interval(Duration::from_secs(20));
     step.tick().await;
     let executor_addr: Address = dotenv::var("EXECUTOR_ADDR").unwrap().parse().unwrap();
-
+    let mut uniswap_pairs =
+        get_pair_address(&provider, AMM::Uniswap, token_mapper.get_pairs()).await?;
+    let mut sushiswap_pairs =
+        get_pair_address(&provider, AMM::Sushiswap, token_mapper.get_pairs()).await?;
+    uniswap_pairs.append(&mut sushiswap_pairs);
+    let full_pairs = uniswap_pairs;
     let balance = deposit_eth(
         &provider,
         executor_addr,
@@ -38,7 +41,7 @@ async fn main() -> Result<()> {
     .await?;
     println!("New Balance: {balance}");
     loop {
-        let ring = find_arbitrage(provider.clone(), &[]).await?;
+        let ring = find_arbitrage(provider.clone(), &full_pairs, &token_mapper).await?;
         if let Some(path) = ring {
             println!("Arb: {:?}", path);
             let (best_amount_in, best_est_out) =
