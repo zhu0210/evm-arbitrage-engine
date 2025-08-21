@@ -102,12 +102,21 @@ contract ExecutorTest is Test {
         executor.depositTokens(address(WETH), swapAmount);
 
         assertEq(WETH.balanceOf(address(executor)), swapAmount);
+        Executor.ArbitrageSwapStep[] memory steps = new Executor.ArbitrageSwapStep[](2);
+        
+        steps[0] = Executor.ArbitrageSwapStep({
+            router: SUSHISWAP,
+            tokenIn: address(WETH),
+            tokenOut: address(DAI)
+        });
+        steps[1] = Executor.ArbitrageSwapStep({
+            router: UNISWAP,
+            tokenIn: address(DAI),
+            tokenOut: address(WETH)
+        });
 
         uint256 profit = executor.executeArbitrage(
-            SUSHISWAP,
-            UNISWAP,
-            address(WETH),
-            address(DAI),
+            steps,
             swapAmount
         );
 

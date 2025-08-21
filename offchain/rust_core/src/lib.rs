@@ -1,23 +1,26 @@
+pub mod base;
+pub mod consts;
 pub mod error;
+pub mod graph;
+pub mod utils;
+
+use std::{collections::HashMap, sync::Arc};
 
 use crate::{
     IExecutor::ArbitrageSuccess,
+    base::{AMM, GraphWeightInfo, SwapStep},
+    consts::{SUSHISWAP_WETH_DAI_PAIR, UNISWAP_WETH_DAI_PAIR, WETH_ADDRESS},
     error::{Result, RustCoreError},
+    graph::find_arbitrage_opportunity,
+    utils::{calculate_spot, get_amount_out_uniswap_v2},
 };
 use alloy::{
-    primitives::{Address, U256, address, aliases::U112},
+    primitives::{Address, U256, aliases::U112},
     providers::Provider,
     sol,
 };
-
-pub const UNISWAP_ADDR: Address = address!("0xeE567Fe1712Faf6149d80dA1E6934E354124CfE3");
-pub const SUSHISWAP_ADDR: Address = address!("0xeaBcE3E74EF41FB40024a21Cc2ee2F5dDc615791");
-
-pub const WETH_ADDRESS: Address = address!("0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14");
-pub const DAI_ADDRESS: Address = address!("0xFF34B3d4Aee8ddCd6F9AFFFB6Fe49bD371b8a357");
-
-pub const UNISWAP_WETH_DAI_PAIR: Address = address!("0xF62c03E08ada871A0bEb309762E260a7a6a880E6");
-pub const SUSHISWAP_WETH_DAI_PAIR: Address = address!("0x734583f62Bb6ACe3c9bA9bd5A53143CA2Ce8C55A");
+use petgraph::{dot::Dot, graph::DiGraph, visit::EdgeRef};
+use rust_decimal::prelude::MathematicalOps;
 
 sol! {
     #[sol(rpc)]
@@ -35,24 +38,30 @@ sol! {
 
     #[sol(rpc)]
     interface IUniswapV2Factory {
+        address[] public allPairs;
         function getPair(address tokenA, address tokenB) external view returns (address pair);
+        function allPairsLength() external view returns (uint);
     }
 
     #[sol(rpc)]
     interface IUniswapV2Pair {
+        address public token0;
+        address public token1;
         function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
     }
 
     #[sol(rpc)]
     interface IExecutor {
         event ArbitrageSuccess(uint256 profit);
+        struct ArbitrageSwapStep {
+            address router;
+            address tokenIn;
+            address tokenOut;
+        }
         function executeArbitrage(
-            address routerIn,
-            address routerOut,
-            address tokenIn,
-            address tokenMid,
+            ArbitrageSwapStep[] calldata path,
             uint256 amountIn
-        ) external returns (uint256, uint256);
+        ) external onlyOwner returns (uint256);
         function depositEthForWeth() external payable;
     }
     #[sol(rpc)]
@@ -83,15 +92,12 @@ pub async fn get_output(
 pub async fn estimate_arbitrage_gas_cost(
     provider: &impl Provider,
     executor_address: Address,
-    router_in: Address,
-    router_out: Address,
-    token_in: Address,
-    token_mid: Address,
+    swap_steps: &[SwapStep],
     amount_in: U256,
 ) -> Result<U256> {
     let executor = IExecutor::new(executor_address, provider);
     let arbitrage_request = executor
-        .executeArbitrage(router_in, router_out, token_in, token_mid, amount_in)
+        .executeArbitrage(swap_steps.into_iter().map(From::from).collect(), amount_in)
         .into_transaction_request();
     let (gas_limit, fee_estimation) = tokio::join!(
         provider.estimate_gas(arbitrage_request),
@@ -104,27 +110,24 @@ pub async fn estimate_arbitrage_gas_cost(
 pub async fn execute_arbitrage(
     provider: &impl Provider,
     executor_address: Address,
-    router_in: Address,
-    router_out: Address,
-    token_in: Address,
-    token_mid: Address,
+    swap_steps: &[SwapStep],
     amount_in: U256,
 ) {
     let executor = IExecutor::new(executor_address, provider);
     let receipt = match executor
-        .executeArbitrage(router_in, router_out, token_in, token_mid, amount_in)
+        .executeArbitrage(swap_steps.into_iter().map(From::from).collect(), amount_in)
         .send()
         .await
     {
         Ok(tx) => match tx.get_receipt().await {
             Ok(rec) => rec,
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("pending error{e:?}");
                 return;
             }
         },
         Err(e) => {
-            eprintln!("{e}");
+            eprintln!("send error{e:?}");
             return;
         }
     };
@@ -140,23 +143,26 @@ pub async fn execute_arbitrage(
     };
 }
 
-pub async fn get_pair_reserve(
+pub async fn get_pair(
     provider: &impl Provider,
     pair_address: Address,
-    token0: Address,
-    token1: Address,
-) -> Result<(U112, U112)> {
+) -> Result<(Address, Address, U112, U112, u32)> {
     let pair = IUniswapV2Pair::new(pair_address, provider);
-    let result = pair.getReserves().call().await?;
-    Ok(if token0 < token1 {
-        (result.reserve0, result.reserve1)
-    } else {
-        (result.reserve1, result.reserve0)
-    })
-}
+    let (token0, token1, reserves) = provider
+        .multicall()
+        .add(pair.token0())
+        .add(pair.token1())
+        .add(pair.getReserves())
+        .aggregate()
+        .await?;
 
-pub async fn get_spot() {
-    todo!()
+    return Ok((
+        token0,
+        token1,
+        reserves.reserve0,
+        reserves.reserve1,
+        reserves.blockTimestampLast,
+    ));
 }
 
 pub async fn deposit_eth(
@@ -178,4 +184,154 @@ pub async fn deposit_eth(
         .await?;
 
     Ok(balance)
+}
+
+pub async fn get_all_pairs(
+    provider: Arc<impl Provider>,
+    router_address: Address,
+) -> Result<Vec<Address>> {
+    let router = IUniswapV2Roouter02::new(router_address, &provider);
+    let factory_addr = router.factory().call().await?;
+    let factory = IUniswapV2Factory::new(factory_addr, &provider);
+    let all_pairs_length: usize = factory.allPairsLength().call().await?.to();
+
+    println!("{all_pairs_length}");
+
+    let mut pair_addrs = Vec::with_capacity(all_pairs_length);
+    for i in 0..all_pairs_length {
+        let p = provider.clone();
+        let fut = async move {
+            let f = IUniswapV2Factory::new(factory_addr, &p);
+            f.allPairs(U256::from(i)).call().await
+        };
+        pair_addrs.push(fut);
+    }
+
+    let pairs: Vec<Address> = futures::future::join_all(pair_addrs)
+        .await
+        .into_iter()
+        .filter_map(|res| match res {
+            Ok(addr) => Some(addr),
+            Err(e) => {
+                eprintln!("Get Pair Address Error :{e}");
+                None
+            }
+        })
+        .collect();
+    Ok(pairs)
+}
+
+pub async fn find_arbitrage(
+    provider: Arc<impl Provider>,
+    pairs: &[Address],
+) -> Result<Option<Vec<SwapStep>>> {
+    let mut graph = DiGraph::<Address, GraphWeightInfo>::new();
+    let mut node_map = HashMap::new();
+    // ignore input for testing
+    let (token0, token1, reserve0, reserve1, _) =
+        get_pair(&provider, UNISWAP_WETH_DAI_PAIR).await?;
+
+    node_map
+        .entry(token0)
+        .or_insert_with(|| graph.add_node(token0));
+    node_map
+        .entry(token1)
+        .or_insert_with(|| graph.add_node(token1));
+    graph.add_edge(
+        node_map[&token0],
+        node_map[&token1],
+        GraphWeightInfo {
+            swap: AMM::Uniswap,
+            ret: -calculate_spot(reserve0, reserve1, 18, 18).log10(),
+            reserve0: U256::from(reserve0),
+            reserve1: U256::from(reserve1),
+        },
+    );
+    graph.add_edge(
+        node_map[&token1],
+        node_map[&token0],
+        GraphWeightInfo {
+            swap: AMM::Uniswap,
+            ret: -calculate_spot(reserve1, reserve0, 18, 18).log10(),
+            reserve0: U256::from(reserve1),
+            reserve1: U256::from(reserve0),
+        },
+    );
+    println!("{:?}", Dot::new(&graph));
+    let (token0, token1, reserve0, reserve1, _) =
+        get_pair(&provider, SUSHISWAP_WETH_DAI_PAIR).await?;
+    node_map
+        .entry(token0)
+        .or_insert_with(|| graph.add_node(token0));
+    node_map
+        .entry(token1)
+        .or_insert_with(|| graph.add_node(token1));
+    graph.add_edge(
+        node_map[&token0],
+        node_map[&token1],
+        GraphWeightInfo {
+            swap: AMM::Sushiswap,
+            ret: -calculate_spot(reserve0, reserve1, 18, 18).log10(),
+            reserve0: U256::from(reserve0),
+            reserve1: U256::from(reserve1),
+        },
+    );
+    graph.add_edge(
+        node_map[&token1],
+        node_map[&token0],
+        GraphWeightInfo {
+            swap: AMM::Sushiswap,
+            ret: -calculate_spot(reserve1, reserve0, 18, 18).log10(),
+            reserve0: U256::from(reserve1),
+            reserve1: U256::from(reserve0),
+        },
+    );
+    println!("{:?}", Dot::new(&graph));
+    let ring =
+        find_arbitrage_opportunity(&graph, node_map[&WETH_ADDRESS], |edge| edge.weight().ret);
+    let ring = ring.map(|v| {
+        v.into_iter()
+            .map(|re| {
+                SwapStep::new(
+                    re.weight().swap.get_router(),
+                    *graph.node_weight(re.source()).unwrap(),
+                    *graph.node_weight(re.target()).unwrap(),
+                    re.weight().reserve0,
+                    re.weight().reserve1,
+                )
+            })
+            .collect()
+    });
+    Ok(ring)
+}
+
+pub fn calculate_best_input(min_input: U256, max_input: U256, steps: &[SwapStep]) -> (U256, U256) {
+    let mut left = min_input;
+    let mut right = max_input;
+    let mut m1 = left + (right - left) / U256::from(3);
+    let mut m2 = right - (right - left) / U256::from(3);
+
+    for _ in 0..100 {
+        let profit1 = calculate_output(m1, steps) - m1;
+        let profit2 = calculate_output(m2, steps) - m2;
+        if profit1 < profit2 {
+            left = m1;
+        } else {
+            right = m2;
+        }
+        m1 = left + (right - left) / U256::from(3);
+        m2 = right - (right - left) / U256::from(3);
+    }
+
+    let best_amount_in = (m1 + m2) / U256::from(2);
+    let best_est_out = calculate_output(best_amount_in, steps);
+    (best_amount_in, best_est_out)
+}
+
+fn calculate_output(amount_in: U256, steps: &[SwapStep]) -> U256 {
+    let mut amount_out = amount_in;
+    for step in steps.iter() {
+        amount_out = get_amount_out_uniswap_v2(amount_out, step.reserve_in, step.reserve_out);
+    }
+    amount_out
 }

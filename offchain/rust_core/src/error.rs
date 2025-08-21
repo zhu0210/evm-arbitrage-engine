@@ -11,6 +11,8 @@ pub enum RustCoreError {
     RPCError(#[from] Box<dyn std::error::Error + Send + Sync + 'static>),
     #[error(transparent)]
     PendingReceiptError(#[from] alloy::providers::PendingTransactionError),
+    #[error(transparent)]
+    MulticallError(#[from] alloy::providers::MulticallError),
     #[error("Empty Amount output: From {0} To {1}")]
     EmptyAmouontError(Address, Address),
 }

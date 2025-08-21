@@ -1,123 +1,58 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use alloy::{
-    primitives::{utils::Unit, U256},
-    providers::{Provider, ProviderBuilder},
-    signers::local::PrivateKeySigner, sol_types::sol_data::Address,
+    primitives::{Address, U256, utils::Unit},
+    providers::ProviderBuilder,
+    signers::local::PrivateKeySigner,
 };
 use rust_core::{
-    DAI_ADDRESS,  IUniswapV2Roouter02, SUSHISWAP_ADDR, UNISWAP_ADDR, WETH_ADDRESS,
-    deposit_eth, error::Result, estimate_arbitrage_gas_cost, execute_arbitrage, get_output,
+    calculate_best_input, deposit_eth, error::Result, estimate_arbitrage_gas_cost,
+    execute_arbitrage, find_arbitrage,
 };
 use tokio::time::interval;
-const TEST_SIZE: U256 = Unit::PWEI.wei_const();
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let signer: PrivateKeySigner = dotenv::var("PRIVATE_KEY").unwrap().parse().unwrap();
-    let provider = ProviderBuilder::new()
-        .wallet(signer)
-        .connect_http(dotenv::var("INFURA_RPC").unwrap().parse().unwrap());
+    let provider = Arc::new(
+        ProviderBuilder::new()
+            .wallet(signer)
+            .with_call_batching()
+            .connect_http(dotenv::var("INFURA_RPC").unwrap().parse().unwrap()),
+    );
+
+    // let pairs = get_all_pairs(provider.clone(), UNISWAP_ADDR).await?;
+    // let mut f = tokio::fs::File::create("pairs.json").await.unwrap();
+    // let s = serde_json::to_string(&pairs).unwrap();
+    // f.write_all(s.as_bytes()).await.unwrap();
+
     let mut step = interval(Duration::from_secs(20));
-    
+    step.tick().await;
     let executor_addr: Address = dotenv::var("EXECUTOR_ADDR").unwrap().parse().unwrap();
-    
-    let balance = deposit_eth(&provider, executor_addr, Unit::ETHER.wei()/U256::from(100)).await?;
+
+    let balance = deposit_eth(
+        &provider,
+        executor_addr,
+        Unit::ETHER.wei() / U256::from(100),
+    )
+    .await?;
     println!("New Balance: {balance}");
     loop {
-        provider
-            .multicall()
-            .add(IUniswapV2Roouter02::new(SUSHISWAP_ADDR, &provider).factory());
-        let (uni_weth_dai, sushi_weth_dai) = tokio::join!(
-            get_output(
-                &provider,
-                UNISWAP_ADDR,
-                WETH_ADDRESS,
-                DAI_ADDRESS,
-                TEST_SIZE
-            ),
-            get_output(
-                &provider,
-                SUSHISWAP_ADDR,
-                WETH_ADDRESS,
-                DAI_ADDRESS,
-                TEST_SIZE
-            )
-        );
-        let (uni_sushi_roundtrip, sushi_uni_roundtrip) = tokio::join!(
-            get_output(
-                &provider,
-                SUSHISWAP_ADDR,
-                DAI_ADDRESS,
-                WETH_ADDRESS,
-                uni_weth_dai?
-            ),
-            get_output(
-                &provider,
-                UNISWAP_ADDR,
-                DAI_ADDRESS,
-                WETH_ADDRESS,
-                sushi_weth_dai?
-            ),
-        );
-        let uni_sushi_roundtrip = uni_sushi_roundtrip?;
-        let sushi_uni_roundtrip = sushi_uni_roundtrip?;
-
-        println!("UNI-SUSHI: {}", uni_sushi_roundtrip);
-        println!("SUSHI-UNI: {}", sushi_uni_roundtrip);
-
-        if uni_sushi_roundtrip > TEST_SIZE {
-            match estimate_arbitrage_gas_cost(
-                &provider,
-                executor_addr,
-                UNISWAP_ADDR,
-                SUSHISWAP_ADDR,
-                WETH_ADDRESS,
-                DAI_ADDRESS,
-                TEST_SIZE,
-            )
-            .await
+        let ring = find_arbitrage(provider.clone(), &[]).await?;
+        if let Some(path) = ring {
+            println!("Arb: {:?}", path);
+            let (best_amount_in, best_est_out) =
+                calculate_best_input(Unit::GWEI.wei(), Unit::PWEI.wei(), &path);
+            println!("{}", best_amount_in);
+            match estimate_arbitrage_gas_cost(&provider, executor_addr, &path, best_amount_in).await
             {
                 Ok(c) => {
-                    if uni_sushi_roundtrip > TEST_SIZE + c {
-                        println!("ARB on uni-sushi");
-                        execute_arbitrage(
-                            &provider,
-                            UNISWAP_ADDR,
-                            UNISWAP_ADDR,
-                            SUSHISWAP_ADDR,
-                            WETH_ADDRESS,
-                            DAI_ADDRESS,
-                            TEST_SIZE,
-                        )
-                        .await;
-                    }
-                }
-                _ => {}
-            }
-        } else if sushi_uni_roundtrip > TEST_SIZE {
-            match estimate_arbitrage_gas_cost(
-                &provider,
-                executor_addr,
-                SUSHISWAP_ADDR,
-                UNISWAP_ADDR,
-                WETH_ADDRESS,
-                DAI_ADDRESS,
-                TEST_SIZE,
-            )
-            .await
-            {
-                Ok(c) => {
-                    if sushi_uni_roundtrip > TEST_SIZE + c {
-                        println!("ARB on sushi-uni");
+                    if best_est_out > best_amount_in + c {
                         execute_arbitrage(
                             &provider,
                             executor_addr,
-                            SUSHISWAP_ADDR,
-                            UNISWAP_ADDR,
-                            WETH_ADDRESS,
-                            DAI_ADDRESS,
-                            TEST_SIZE,
+                            path.as_slice(),
+                            best_amount_in,
                         )
                         .await;
                     }

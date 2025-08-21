@@ -13,6 +13,11 @@ interface IWETH is IERC20 {
 
 contract Executor is Ownable {
     event ArbitrageSuccess(uint256 profit);
+    struct ArbitrageSwapStep {
+        address router;
+        address tokenIn;
+        address tokenOut;
+    }
 
     constructor() Ownable(msg.sender) {}
 
@@ -66,26 +71,32 @@ contract Executor is Ownable {
     }
 
     function executeArbitrage(
-        address routerIn,
-        address routerOut,
-        address tokenIn,
-        address tokenMid,
+        ArbitrageSwapStep[] calldata path,
         uint256 amountIn
-    ) external returns (uint256) {
-        uint256 midAmount = _swapTokensForTokens(
-            routerIn,
-            tokenIn,
-            tokenMid,
-            amountIn
+    ) external onlyOwner returns (uint256) {
+        require(path.length > 0, "Path cannot be empty");
+        require(
+            path[0].tokenIn == path[path.length - 1].tokenOut,
+            "Path must be a ring"
         );
-        uint256 finalAmount = _swapTokensForTokens(
-            routerOut,
-            tokenMid,
-            tokenIn,
-            midAmount
-        );
-        if (finalAmount > amountIn) {
-            uint256 profit = finalAmount - amountIn;
+        uint256 amount = amountIn;
+        for (uint i = 0; i < path.length; i++) {
+            ArbitrageSwapStep memory step = path[i];
+            if (i > 0) {
+                require(
+                    step.tokenIn == path[i - 1].tokenOut,
+                    "Invalid token sequence"
+                );
+            }
+            amount = _swapTokensForTokens(
+                step.router,
+                step.tokenIn,
+                step.tokenOut,
+                amount
+            );
+        }
+        if (amount > amountIn) {
+            uint256 profit = amount - amountIn;
             emit ArbitrageSuccess(profit);
             return profit;
         } else {
