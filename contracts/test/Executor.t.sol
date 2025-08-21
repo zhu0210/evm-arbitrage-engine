@@ -17,38 +17,112 @@ contract ExecutorTest is Test {
     IWETH WETH = IWETH(0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14);
     IERC20 DAI = IERC20(0xFF34B3d4Aee8ddCd6F9AFFFB6Fe49bD371b8a357);
     address UNISWAP = 0xeE567Fe1712Faf6149d80dA1E6934E354124CfE3;
+    address SUSHISWAP = 0xeaBcE3E74EF41FB40024a21Cc2ee2F5dDc615791;
 
     address OWNER = address(this);
+    uint256 constant swapAmount = 1e11 wei;
 
     function setUp() public {
         executor = new Executor();
 
-        vm.deal(OWNER, 10 ether);
-        assertEq(address(OWNER).balance, 10 ether);
+        vm.deal(OWNER, 1 ether);
+        assertEq(address(OWNER).balance, 1 ether);
 
-        WETH.deposit{value: 1 ether}();
-        assertEq(WETH.balanceOf(OWNER), 1 ether);
-        assertEq(address(OWNER).balance, 9 ether);
+        WETH.deposit{value: 0.01 ether}();
+        assertEq(WETH.balanceOf(OWNER), 0.01 ether);
+        assertEq(address(OWNER).balance, 0.99 ether);
     }
 
-    function test_uniswap() public {
-        WETH.approve(address(executor), 1 ether);
-        executor.depositTokens(address(WETH), 1 ether);
+    function test_withdraw() public {
+        WETH.approve(address(executor), swapAmount);
+        executor.depositTokens(address(WETH), swapAmount);
+        assertEq(WETH.balanceOf(address(executor)), swapAmount);
 
-        assertEq(WETH.balanceOf(address(executor)), 1 ether);
-        
-        executor.executeSwapTokensForTokens(UNISWAP, address(WETH), address(DAI), 0.5 ether);
-        
-        console.log(WETH.balanceOf(address(executor)));
-        console.log(DAI.balanceOf(address(executor)));
-        
-        executor.withdrawToken(address(WETH));
-        executor.withdrawToken(address(DAI));
-        
+        executor.withdrawWethAndEth();
+
         console.log(WETH.balanceOf(address(executor)));
         console.log(DAI.balanceOf(address(executor)));
         console.log(WETH.balanceOf(OWNER));
         console.log(DAI.balanceOf(OWNER));
-                
+        console.log(address(OWNER).balance);
     }
+
+    function test_uniswap() public {
+        WETH.approve(address(executor), swapAmount);
+        executor.depositTokens(address(WETH), swapAmount);
+
+        assertEq(WETH.balanceOf(address(executor)), swapAmount);
+
+        executor.executeSwapTokensForTokens(
+            UNISWAP,
+            address(WETH),
+            address(DAI),
+            swapAmount
+        );
+
+        console.log(WETH.balanceOf(address(executor)));
+        console.log(DAI.balanceOf(address(executor)));
+
+        executor.withdrawToken(address(WETH));
+        executor.withdrawToken(address(DAI));
+
+        console.log(WETH.balanceOf(address(executor)));
+        console.log(DAI.balanceOf(address(executor)));
+        console.log(WETH.balanceOf(OWNER));
+        console.log(DAI.balanceOf(OWNER));
+    }
+
+    function test_sushiswap() public {
+        WETH.approve(address(executor), swapAmount);
+        executor.depositTokens(address(WETH), swapAmount);
+
+        assertEq(WETH.balanceOf(address(executor)), swapAmount);
+
+        executor.executeSwapTokensForTokens(
+            SUSHISWAP,
+            address(WETH),
+            address(DAI),
+            swapAmount
+        );
+
+        console.log(WETH.balanceOf(address(executor)));
+        console.log(DAI.balanceOf(address(executor)));
+
+        executor.withdrawToken(address(WETH));
+        executor.withdrawToken(address(DAI));
+
+        console.log(WETH.balanceOf(address(executor)));
+        console.log(DAI.balanceOf(address(executor)));
+        console.log(WETH.balanceOf(OWNER));
+        console.log(DAI.balanceOf(OWNER));
+    }
+
+    function test_arbitrage() public {
+        WETH.approve(address(executor), swapAmount);
+        executor.depositTokens(address(WETH), swapAmount);
+
+        assertEq(WETH.balanceOf(address(executor)), swapAmount);
+
+        uint256 profit = executor.executeArbitrage(
+            SUSHISWAP,
+            UNISWAP,
+            address(WETH),
+            address(DAI),
+            swapAmount
+        );
+
+        console.log(WETH.balanceOf(address(executor)));
+        console.log(DAI.balanceOf(address(executor)));
+        console.log(profit);
+
+        executor.withdrawToken(address(WETH));
+        executor.withdrawToken(address(DAI));
+
+        console.log(WETH.balanceOf(address(executor)));
+        console.log(DAI.balanceOf(address(executor)));
+        console.log(WETH.balanceOf(OWNER));
+        console.log(DAI.balanceOf(OWNER));
+    }
+
+    receive() external payable {}
 }
