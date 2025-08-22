@@ -103,7 +103,7 @@ pub async fn estimate_arbitrage_gas_cost(
 ) -> Result<U256> {
     let executor = IExecutor::new(executor_address, provider);
     let arbitrage_request = executor
-        .executeArbitrage(swap_steps.into_iter().map(From::from).collect(), amount_in)
+        .executeArbitrage(swap_steps.iter().map(From::from).collect(), amount_in)
         .into_transaction_request();
     let (gas_limit, fee_estimation) = tokio::join!(
         provider.estimate_gas(arbitrage_request),
@@ -124,7 +124,7 @@ pub async fn execute_arbitrage(
 ) {
     let executor = IExecutor::new(executor_address, provider);
     let receipt = match executor
-        .executeArbitrage(swap_steps.into_iter().map(From::from).collect(), amount_in)
+        .executeArbitrage(swap_steps.iter().map(From::from).collect(), amount_in)
         .send()
         .await
     {
@@ -166,7 +166,7 @@ pub async fn estimate_flash_arbitrage_gas_cost(
             loan_pool,
             loan_token,
             amount_in,
-            swap_steps.into_iter().map(From::from).collect(),
+            swap_steps.iter().map(From::from).collect(),
         )
         .into_transaction_request();
     let (gas_limit, fee_estimation) = tokio::join!(
@@ -194,7 +194,7 @@ pub async fn execute_flash_arbitrage(
             loan_pool,
             loan_token,
             amount_in,
-            swap_steps.into_iter().map(From::from).collect(),
+            swap_steps.iter().map(From::from).collect(),
         )
         .send()
         .await
@@ -271,13 +271,13 @@ pub async fn get_pair(
         .aggregate()
         .await?;
 
-    return Ok((
+    Ok((
         token0,
         token1,
         reserves.reserve0,
         reserves.reserve1,
         reserves.blockTimestampLast,
-    ));
+    ))
 }
 
 pub async fn deposit_eth(
@@ -390,7 +390,7 @@ pub async fn find_arbitrage(
     let ring = tokio::task::spawn_blocking(move || {
         let graph_ref: &DiGraph<Address, GraphWeightInfo> = &g;
         let ring = find_arbitrage_opportunity(graph_ref, start_point, |edge| edge.weight().ret);
-        let ring = ring.map(|v| {
+        ring.map(|v| {
             v.into_iter()
                 .map(|re| {
                     SwapStep::new(
@@ -402,8 +402,7 @@ pub async fn find_arbitrage(
                     )
                 })
                 .collect()
-        });
-        ring
+        })
     })
     .await?;
     Ok(ring)

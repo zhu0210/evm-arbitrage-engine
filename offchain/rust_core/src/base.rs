@@ -115,10 +115,11 @@ impl TokenMapper {
     pub fn get_pairs(&self) -> impl Iterator<Item = (Address, Address)> {
         self.mapper
             .keys()
-            .map(|x| *x)
+            .copied()
             .combinations(2)
             .map(|v| (v[0], v[1]))
     }
+    
     pub fn load_tokens_from_yaml(file_path: impl AsRef<Path>) -> Result<Self> {
         let file_content = std::fs::read_to_string(&file_path)?;
         let mapper: HashMap<Address, Token> = serde_yaml::from_str(&file_content)?;

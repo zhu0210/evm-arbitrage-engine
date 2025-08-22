@@ -45,11 +45,11 @@ async fn main() -> Result<()> {
     loop {
         let ring = find_arbitrage(provider.clone(), &full_pairs, &token_mapper).await?;
         if let Some(path) = ring {
-            println!("Arb: {:?}", path);
+            println!("Arb: {path:?}");
             let (best_amount_in, best_est_out) =
                 calculate_best_input(Unit::GWEI.wei(), U256::from(70) * Unit::TWEI.wei(), &path);
-            println!("{}", best_amount_in);
-            match estimate_flash_arbitrage_gas_cost(
+            println!("{best_amount_in}",);
+            if let Ok(c) = estimate_flash_arbitrage_gas_cost(
                 &provider,
                 executor_addr,
                 TEST_WETH_USDT_POOL,
@@ -59,20 +59,17 @@ async fn main() -> Result<()> {
             )
             .await
             {
-                Ok(c) => {
-                    if best_est_out > best_amount_in * U256::from(10001) / U256::from(10000) + c {
-                        execute_flash_arbitrage(
-                            &provider,
-                            executor_addr,
-                            TEST_WETH_USDT_POOL,
-                            WETH_ADDRESS,
-                            &path,
-                            best_amount_in,
-                        )
-                        .await;
-                    }
+                if best_est_out > best_amount_in * U256::from(10001) / U256::from(10000) + c {
+                    execute_flash_arbitrage(
+                        &provider,
+                        executor_addr,
+                        TEST_WETH_USDT_POOL,
+                        WETH_ADDRESS,
+                        &path,
+                        best_amount_in,
+                    )
+                    .await;
                 }
-                _ => {}
             }
         }
         step.tick().await;
