@@ -384,21 +384,28 @@ pub async fn find_arbitrage(
         );
     }
     println!("{:?}", Dot::new(&graph));
-    let ring =
-        find_arbitrage_opportunity(&graph, node_map[&WETH_ADDRESS], |edge| edge.weight().ret);
-    let ring = ring.map(|v| {
-        v.into_iter()
-            .map(|re| {
-                SwapStep::new(
-                    re.weight().swap.get_router(),
-                    *graph.node_weight(re.source()).unwrap(),
-                    *graph.node_weight(re.target()).unwrap(),
-                    re.weight().reserve0,
-                    re.weight().reserve1,
-                )
-            })
-            .collect()
-    });
+    let graph = Arc::new(graph);
+    let g = graph.clone();
+    let start_point = node_map[&WETH_ADDRESS];
+    let ring = tokio::task::spawn_blocking(move || {
+        let graph_ref: &DiGraph<Address, GraphWeightInfo> = &g;
+        let ring = find_arbitrage_opportunity(graph_ref, start_point, |edge| edge.weight().ret);
+        let ring = ring.map(|v| {
+            v.into_iter()
+                .map(|re| {
+                    SwapStep::new(
+                        re.weight().swap.get_router(),
+                        *graph.node_weight(re.source()).unwrap(),
+                        *graph.node_weight(re.target()).unwrap(),
+                        re.weight().reserve0,
+                        re.weight().reserve1,
+                    )
+                })
+                .collect()
+        });
+        ring
+    })
+    .await?;
     Ok(ring)
 }
 

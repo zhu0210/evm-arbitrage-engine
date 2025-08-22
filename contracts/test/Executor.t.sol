@@ -60,11 +60,13 @@ contract ExecutorTest is Test {
             swapAmount
         );
 
-        console.log(WETH.balanceOf(address(executor)));
-        console.log(DAI.balanceOf(address(executor)));
+        uint256 wethBalance = WETH.balanceOf(address(executor));
+        uint256 daiBalance = DAI.balanceOf(address(executor));
+        console.log(wethBalance);
+        console.log(daiBalance);
 
-        executor.withdrawToken(address(WETH));
-        executor.withdrawToken(address(DAI));
+        executor.withdrawToken(address(WETH), wethBalance);
+        executor.withdrawToken(address(DAI), daiBalance);
 
         console.log(WETH.balanceOf(address(executor)));
         console.log(DAI.balanceOf(address(executor)));
@@ -85,11 +87,13 @@ contract ExecutorTest is Test {
             swapAmount
         );
 
-        console.log(WETH.balanceOf(address(executor)));
-        console.log(DAI.balanceOf(address(executor)));
+        uint256 wethBalance = WETH.balanceOf(address(executor));
+        uint256 daiBalance = DAI.balanceOf(address(executor));
+        console.log(wethBalance);
+        console.log(daiBalance);
 
-        executor.withdrawToken(address(WETH));
-        executor.withdrawToken(address(DAI));
+        executor.withdrawToken(address(WETH), wethBalance);
+        executor.withdrawToken(address(DAI), daiBalance);
 
         console.log(WETH.balanceOf(address(executor)));
         console.log(DAI.balanceOf(address(executor)));
@@ -120,12 +124,14 @@ contract ExecutorTest is Test {
             swapAmount
         );
 
-        console.log(WETH.balanceOf(address(executor)));
-        console.log(DAI.balanceOf(address(executor)));
+        uint256 wethBalance = WETH.balanceOf(address(executor));
+        uint256 daiBalance = DAI.balanceOf(address(executor));
+        console.log(wethBalance);
+        console.log(daiBalance);
         console.log(profit);
 
-        executor.withdrawToken(address(WETH));
-        executor.withdrawToken(address(DAI));
+        executor.withdrawToken(address(WETH), wethBalance);
+        executor.withdrawToken(address(DAI), daiBalance);
 
         console.log(WETH.balanceOf(address(executor)));
         console.log(DAI.balanceOf(address(executor)));

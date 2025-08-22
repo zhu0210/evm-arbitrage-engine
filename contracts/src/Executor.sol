@@ -3,6 +3,8 @@ pragma solidity ^0.8.13;
 
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 import {IUniswapV2Router02} from "../interfaces/IUniswapV2Router02.sol";
 
 import {IUniswapV3Pool} from "@uniswap/v3-core/contracts/interfaces/IUniswapV3Pool.sol";
@@ -15,6 +17,9 @@ interface IWETH is IERC20 {
 }
 
 contract Executor is Ownable, IUniswapV3FlashCallback {
+    using SafeERC20 for IERC20;
+    using Address for address payable;
+
     event ArbitrageSuccess(uint256 profit);
     struct ArbitrageSwapStep {
         address router;
@@ -34,7 +39,7 @@ contract Executor is Ownable, IUniswapV3FlashCallback {
 
     function depositTokens(address token, uint256 amount) external {
         require(amount > 0, "deposit amout must be greater than 0");
-        IERC20(token).transferFrom(msg.sender, address(this), amount);
+        IERC20(token).safeTransferFrom(msg.sender, address(this), amount);
     }
 
     function depositEthForWeth() external payable {
@@ -49,6 +54,8 @@ contract Executor is Ownable, IUniswapV3FlashCallback {
         address tokenOut,
         uint256 amountIn
     ) internal returns (uint256) {
+        // https://detectors.auditbase.com/safeapprove-deprecated-erc20
+        IERC20(tokenIn).approve(router, 0);
         IERC20(tokenIn).approve(router, amountIn);
 
         address[] memory path = new address[](2);
@@ -148,24 +155,28 @@ contract Executor is Ownable, IUniswapV3FlashCallback {
     ) external override {
         FlashParams memory params = abi.decode(data, (FlashParams));
         uint256 amountToRepay = params.loanAmount + (fee0 > 0 ? fee0 : fee1);
-        _executeArbitrage(params.path, params.loanAmount);
+        uint256 profit = _executeArbitrage(params.path, params.loanAmount);
 
         require(
             IERC20(params.loanToken).balanceOf(address(this)) >= amountToRepay,
             "Repayment failed"
         );
-        IERC20(params.loanToken).transfer(msg.sender, amountToRepay);
-        _withdrawToken(params.loanToken);
+        
+        IERC20(params.loanToken).safeTransfer(msg.sender, amountToRepay);
+        
+        if (profit > 0) {
+            _withdrawToken(params.loanToken, profit);
+        }
     }
 
-    function withdrawToken(address token) external onlyOwner {
-        _withdrawToken(token);
+    function withdrawToken(address token, uint256 amount) external onlyOwner {
+        _withdrawToken(token, amount);
     }
 
-    function _withdrawToken(address token) internal {
+    function _withdrawToken(address token, uint256 amount) internal {
         uint256 balance = IERC20(token).balanceOf(address(this));
-        if (balance > 0) {
-            IERC20(token).transfer(owner(), balance);
+        if (balance > amount) {
+            IERC20(token).safeTransfer(owner(), amount);
         }
     }
 

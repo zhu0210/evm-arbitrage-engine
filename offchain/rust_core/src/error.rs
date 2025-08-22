@@ -8,6 +8,8 @@ pub enum RustCoreError {
     #[error(transparent)]
     IoError(#[from] std::io::Error),
     #[error(transparent)]
+    TokioJoinError(#[from] tokio::task::JoinError),
+    #[error(transparent)]
     SerdeYamlError(#[from] serde_yaml::Error),
     #[error(transparent)]
     AlloyContractError(#[from] alloy::contract::Error),

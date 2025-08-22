@@ -3,7 +3,8 @@ use std::fmt::Display;
 use alloy::primitives::{Address, U256, aliases::U112};
 use rust_decimal::Decimal;
 
-pub(crate) fn sort_pair(addr0: Address, addr1: Address) -> (Address, Address) {
+#[allow(unused)]
+pub fn sort_pair(addr0: Address, addr1: Address) -> (Address, Address) {
     if addr0 < addr1 {
         (addr0, addr1)
     } else {
@@ -11,7 +12,7 @@ pub(crate) fn sort_pair(addr0: Address, addr1: Address) -> (Address, Address) {
     }
 }
 
-pub(crate) fn uint_to_decimal<T: Display>(input: T, decimals: u8) -> Decimal {
+pub fn uint_to_decimal<T: Display>(input: T, decimals: u8) -> Decimal {
     let input_str = input.to_string();
     Decimal::from_str_exact(&input_str).unwrap() / Decimal::new(10i64.pow(decimals as u32), 0)
 }
@@ -29,7 +30,7 @@ pub fn calculate_spot(
     spot_price
 }
 
-pub(crate) fn get_amount_out_uniswap_v2(
+pub fn get_amount_out_uniswap_v2(
     amount_in: U256,
     reserve_in: U256,
     reserve_out: U256,
