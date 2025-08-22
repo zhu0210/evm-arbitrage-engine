@@ -5,18 +5,27 @@ import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IUniswapV2Router02} from "../interfaces/IUniswapV2Router02.sol";
 
+import {IUniswapV3Pool} from "@uniswap/v3-core/contracts/interfaces/IUniswapV3Pool.sol";
+import {IUniswapV3FlashCallback} from "@uniswap/v3-core/contracts/interfaces/callback/IUniswapV3FlashCallback.sol";
+
 interface IWETH is IERC20 {
     function deposit() external payable;
 
     function withdraw(uint256 wad) external;
 }
 
-contract Executor is Ownable {
+contract Executor is Ownable, IUniswapV3FlashCallback {
     event ArbitrageSuccess(uint256 profit);
     struct ArbitrageSwapStep {
         address router;
         address tokenIn;
         address tokenOut;
+    }
+
+    struct FlashParams {
+        address loanToken;
+        uint256 loanAmount;
+        ArbitrageSwapStep[] path;
     }
 
     constructor() Ownable(msg.sender) {}
@@ -74,6 +83,13 @@ contract Executor is Ownable {
         ArbitrageSwapStep[] calldata path,
         uint256 amountIn
     ) external onlyOwner returns (uint256) {
+        return _executeArbitrage(path, amountIn);
+    }
+
+    function _executeArbitrage(
+        ArbitrageSwapStep[] memory path,
+        uint256 amountIn
+    ) internal returns (uint256) {
         require(path.length > 0, "Path cannot be empty");
         require(
             path[0].tokenIn == path[path.length - 1].tokenOut,
@@ -104,7 +120,49 @@ contract Executor is Ownable {
         }
     }
 
+    function executeFlashArbitrage(
+        address loanPool,
+        address loanToken,
+        uint256 loanAmount,
+        ArbitrageSwapStep[] calldata path
+    ) external onlyOwner {
+        IUniswapV3Pool pool = IUniswapV3Pool(loanPool);
+
+        (uint256 amount0, uint256 amount1) = pool.token0() == loanToken
+            ? (loanAmount, uint256(0))
+            : (uint256(0), loanAmount);
+        FlashParams memory params = FlashParams({
+            loanToken: loanToken,
+            loanAmount: loanAmount,
+            path: path
+        });
+        bytes memory data = abi.encode(params);
+
+        pool.flash(address(this), amount0, amount1, data);
+    }
+
+    function uniswapV3FlashCallback(
+        uint256 fee0,
+        uint256 fee1,
+        bytes calldata data
+    ) external override {
+        FlashParams memory params = abi.decode(data, (FlashParams));
+        uint256 amountToRepay = params.loanAmount + (fee0 > 0 ? fee0 : fee1);
+        _executeArbitrage(params.path, params.loanAmount);
+
+        require(
+            IERC20(params.loanToken).balanceOf(address(this)) >= amountToRepay,
+            "Repayment failed"
+        );
+        IERC20(params.loanToken).transfer(msg.sender, amountToRepay);
+        _withdrawToken(params.loanToken);
+    }
+
     function withdrawToken(address token) external onlyOwner {
+        _withdrawToken(token);
+    }
+
+    function _withdrawToken(address token) internal {
         uint256 balance = IERC20(token).balanceOf(address(this));
         if (balance > 0) {
             IERC20(token).transfer(owner(), balance);

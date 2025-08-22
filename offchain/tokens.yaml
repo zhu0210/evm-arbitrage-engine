@@ -14,11 +14,19 @@
   name: "R2"
   decimals: 18
   
-"0x9e8FF356D35a2Da385C546d6Bf1D77ff85133365":
-  name: "R2USD"
-  decimals: 
 
 "0xaA8E23Fb1079EA71e0a56F48a2aA51851D8433D0":
   name: "USDT"
   decimals: 6
+
+"0xa3B85123218eB4c71c7B630Da9C1654a3944DFEa":
+  name: "USDe"
+  decimals: 18
   
+"0x07011f7D393C85d39DF8480F2A3b31c2a3F21034":
+  name: "BDoge"
+  decimals: 18
+  
+"0x29f2D40B0605204364af54EC677bD022dA425d03":
+  name: "WBTC"
+  decimals: 8

@@ -7,10 +7,14 @@ pub mod utils;
 use std::{collections::HashMap, sync::Arc};
 
 use crate::{
-    base::{GraphWeightInfo, SwapPair, SwapStep, TokenMapper, AMM}, consts::WETH_ADDRESS, error::{Result, RustCoreError}, graph::find_arbitrage_opportunity, utils::{calculate_spot, get_amount_out_uniswap_v2}, IExecutor::ArbitrageSuccess
+    IExecutor::ArbitrageSuccess,
+    base::{AMM, GraphWeightInfo, SwapPair, SwapStep, TokenMapper},
+    consts::WETH_ADDRESS,
+    error::{Result, RustCoreError},
+    graph::find_arbitrage_opportunity,
+    utils::{calculate_spot, get_amount_out_uniswap_v2},
 };
 use alloy::{
-    dyn_abi::abi::token,
     primitives::{Address, U256, aliases::U112},
     providers::Provider,
     sol,
@@ -57,7 +61,13 @@ sol! {
         function executeArbitrage(
             ArbitrageSwapStep[] calldata path,
             uint256 amountIn
-        ) external onlyOwner returns (uint256);
+        ) external returns (uint256);
+        function executeFlashArbitrage(
+            address loanPool,
+            address loanToken,
+            uint256 loanAmount,
+            ArbitrageSwapStep[] calldata path
+        ) external;
         function depositEthForWeth() external payable;
     }
     #[sol(rpc)]
@@ -100,7 +110,10 @@ pub async fn estimate_arbitrage_gas_cost(
         provider.estimate_eip1559_fees()
     );
 
-    Ok(U256::from(fee_estimation?.max_fee_per_gas) * U256::from(gas_limit?))
+    Ok(
+        U256::from(fee_estimation?.max_fee_per_gas) * U256::from(gas_limit?) * U256::from(120)
+            / U256::from(100),
+    )
 }
 
 pub async fn execute_arbitrage(
@@ -112,6 +125,77 @@ pub async fn execute_arbitrage(
     let executor = IExecutor::new(executor_address, provider);
     let receipt = match executor
         .executeArbitrage(swap_steps.into_iter().map(From::from).collect(), amount_in)
+        .send()
+        .await
+    {
+        Ok(tx) => match tx.get_receipt().await {
+            Ok(rec) => rec,
+            Err(e) => {
+                eprintln!("pending error{e:?}");
+                return;
+            }
+        },
+        Err(e) => {
+            eprintln!("send error{e:?}");
+            return;
+        }
+    };
+
+    match receipt.decoded_log::<IExecutor::ArbitrageSuccess>() {
+        Some(value) => {
+            let ArbitrageSuccess { profit } = value.data;
+            println!("Arbitrage successful, profit {profit}");
+        }
+        None => {
+            println!("Arbitrage unsuccessful");
+        }
+    };
+}
+
+pub async fn estimate_flash_arbitrage_gas_cost(
+    provider: &impl Provider,
+    executor_address: Address,
+    loan_pool: Address,
+    loan_token: Address,
+    swap_steps: &[SwapStep],
+    amount_in: U256,
+) -> Result<U256> {
+    let executor = IExecutor::new(executor_address, provider);
+    let arbitrage_request = executor
+        .executeFlashArbitrage(
+            loan_pool,
+            loan_token,
+            amount_in,
+            swap_steps.into_iter().map(From::from).collect(),
+        )
+        .into_transaction_request();
+    let (gas_limit, fee_estimation) = tokio::join!(
+        provider.estimate_gas(arbitrage_request),
+        provider.estimate_eip1559_fees()
+    );
+
+    Ok(
+        U256::from(fee_estimation?.max_fee_per_gas) * U256::from(gas_limit?) * U256::from(120)
+            / U256::from(100),
+    )
+}
+
+pub async fn execute_flash_arbitrage(
+    provider: &impl Provider,
+    executor_address: Address,
+    loan_pool: Address,
+    loan_token: Address,
+    swap_steps: &[SwapStep],
+    amount_in: U256,
+) {
+    let executor = IExecutor::new(executor_address, provider);
+    let receipt = match executor
+        .executeFlashArbitrage(
+            loan_pool,
+            loan_token,
+            amount_in,
+            swap_steps.into_iter().map(From::from).collect(),
+        )
         .send()
         .await
     {
@@ -160,8 +244,9 @@ pub async fn get_pair_address(
                         swap,
                         pair_addr: addr,
                     })
+                } else {
+                    None
                 }
-                else {None}
             }
             Err(e) => {
                 eprintln!("Get Pair Address Error :{e}");
@@ -224,7 +309,6 @@ pub async fn get_all_pairs(
     let factory_addr = router.factory().call().await?;
     let factory = IUniswapV2Factory::new(factory_addr, &provider);
     let all_pairs_length: usize = factory.allPairsLength().call().await?.to();
-
 
     let mut pair_addrs = Vec::with_capacity(all_pairs_length);
     for i in 0..all_pairs_length {
@@ -299,6 +383,7 @@ pub async fn find_arbitrage(
             },
         );
     }
+    println!("{:?}", Dot::new(&graph));
     let ring =
         find_arbitrage_opportunity(&graph, node_map[&WETH_ADDRESS], |edge| edge.weight().ret);
     let ring = ring.map(|v| {
