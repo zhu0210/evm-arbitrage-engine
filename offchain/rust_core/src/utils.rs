@@ -29,7 +29,7 @@ pub fn calculate_spot(
     reserve1_d / reserve0_d
 }
 
-pub fn get_amount_out_uniswap_v2(amount_in: U256, reserve_in: U256, reserve_out: U256) -> U256 {
+pub fn calculate_amount_out_uniswap_v2(amount_in: U256, reserve_in: U256, reserve_out: U256) -> U256 {
     let amount_in_with_fee = amount_in * U256::from(997);
     let numerator = amount_in_with_fee * reserve_out;
     let denominator = reserve_in * U256::from(1000) + amount_in_with_fee;

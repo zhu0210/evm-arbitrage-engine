@@ -4,6 +4,8 @@ use alloy::primitives::map::HashSet;
 use petgraph::visit::{EdgeRef, IntoEdges, IntoNodeIdentifiers, NodeCount, NodeIndexable};
 use rust_decimal::Decimal;
 
+
+/// SPFA negative weight ring search
 pub fn find_arbitrage_opportunity<G, F>(
     graph: G,
     start_node: G::NodeId,
@@ -19,11 +21,15 @@ where
     if node_count == 0 {
         return None;
     }
-
+    
+    // helper: get node index
     let ix = |i: G::NodeId| graph.to_index(i);
     let mut distances = vec![Decimal::MAX; graph.node_bound()];
-    let mut predecessor_edges: Vec<Option<G::EdgeRef>> = vec![None; graph.node_bound()];
     distances[ix(start_node)] = Decimal::from(0);
+    
+    // Multiple AMMs may have the same trading pair, so multiple edges can exist between nodes
+    // Record predecessor edges instead of nodes to retain AMM info.
+    let mut predecessor_edges: Vec<Option<G::EdgeRef>> = vec![None; graph.node_bound()];
 
     let mut queue = VecDeque::with_capacity(node_count);
     queue.push_back(start_node);

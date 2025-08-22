@@ -82,6 +82,7 @@ impl From<SwapStep> for ArbitrageSwapStep {
         }
     }
 }
+
 impl From<&SwapStep> for ArbitrageSwapStep {
     fn from(step: &SwapStep) -> Self {
         Self {
@@ -98,6 +99,7 @@ pub struct Token {
     decimals: u8,
 }
 
+/// Helper struct to extract decimals for a token.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TokenMapper {
     mapper: HashMap<Address, Token>,

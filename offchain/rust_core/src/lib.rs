@@ -9,10 +9,10 @@ use std::{collections::HashMap, sync::Arc};
 use crate::{
     IExecutor::ArbitrageSuccess,
     base::{AMM, GraphWeightInfo, SwapPair, SwapStep, TokenMapper},
-    consts::WETH_ADDRESS,
+    consts::WETH_ADDR,
     error::{Result, RustCoreError},
     graph::find_arbitrage_opportunity,
-    utils::{calculate_spot, get_amount_out_uniswap_v2},
+    utils::{calculate_spot, calculate_amount_out_uniswap_v2},
 };
 use alloy::{
     primitives::{Address, U256, aliases::U112},
@@ -76,7 +76,7 @@ sol! {
     }
 }
 
-pub async fn get_output(
+pub async fn get_amount_out_uniswapv2(
     provider: &impl Provider,
     router_address: Address,
     token_in: Address,
@@ -95,7 +95,7 @@ pub async fn get_output(
         .ok_or(RustCoreError::EmptyAmouontError(token_in, token_out))
 }
 
-pub async fn estimate_arbitrage_gas_cost(
+pub async fn estimate_prepaid_arbitrage_gas_cost(
     provider: &impl Provider,
     executor_address: Address,
     swap_steps: &[SwapStep],
@@ -116,7 +116,7 @@ pub async fn estimate_arbitrage_gas_cost(
     )
 }
 
-pub async fn execute_arbitrage(
+pub async fn execute_prepaid_arbitrage(
     provider: &impl Provider,
     executor_address: Address,
     swap_steps: &[SwapStep],
@@ -223,14 +223,14 @@ pub async fn execute_flash_arbitrage(
     };
 }
 
-pub async fn get_pair_address(
+pub async fn get_token_pair_address(
     provider: &impl Provider,
-    swap: AMM,
+    amm: AMM,
     pairs: impl Iterator<Item = (Address, Address)>,
 ) -> Result<Vec<SwapPair>> {
     let all_pairs: Vec<_> = pairs
         .map(|(token_a, token_b)| async move {
-            let factory = IUniswapV2Factory::new(swap.get_factory(), &provider);
+            let factory = IUniswapV2Factory::new(amm.get_factory(), &provider);
             factory.getPair(token_a, token_b).call().await
         })
         .collect();
@@ -241,7 +241,7 @@ pub async fn get_pair_address(
             Ok(addr) => {
                 if addr != Address::ZERO {
                     Some(SwapPair {
-                        swap,
+                        swap: amm,
                         pair_addr: addr,
                     })
                 } else {
@@ -257,7 +257,7 @@ pub async fn get_pair_address(
     Ok(all_pairs)
 }
 
-pub async fn get_pair(
+pub async fn get_pair_and_reserve(
     provider: &impl Provider,
     pair_address: Address,
 ) -> Result<(Address, Address, U112, U112, u32)> {
@@ -280,7 +280,7 @@ pub async fn get_pair(
     ))
 }
 
-pub async fn deposit_eth(
+pub async fn deposit_eth_for_weth(
     provider: &impl Provider,
     executor_address: Address,
     amount: U256,
@@ -293,7 +293,7 @@ pub async fn deposit_eth(
         .await?
         .get_receipt()
         .await?;
-    let balance = IERC20::new(WETH_ADDRESS, provider)
+    let balance = IERC20::new(WETH_ADDR, provider)
         .balanceOf(executor_address)
         .call()
         .await?;
@@ -303,9 +303,9 @@ pub async fn deposit_eth(
 
 pub async fn get_all_pairs(
     provider: Arc<impl Provider>,
-    router_address: Address,
+    amm: AMM
 ) -> Result<Vec<Address>> {
-    let router = IUniswapV2Roouter02::new(router_address, &provider);
+    let router = IUniswapV2Roouter02::new(amm.get_router(), &provider);
     let factory_addr = router.factory().call().await?;
     let factory = IUniswapV2Factory::new(factory_addr, &provider);
     let all_pairs_length: usize = factory.allPairsLength().call().await?.to();
@@ -343,7 +343,7 @@ pub async fn find_arbitrage(
     let mut node_map = HashMap::new();
     for pair in pairs {
         let (token0, token1, reserve0, reserve1, _) =
-            match get_pair(&provider, pair.pair_addr).await {
+            match get_pair_and_reserve(&provider, pair.pair_addr).await {
                 Ok(p) => p,
                 Err(e) => {
                     eprintln!("{e:?}");
@@ -386,7 +386,7 @@ pub async fn find_arbitrage(
     println!("{:?}", Dot::new(&graph));
     let graph = Arc::new(graph);
     let g = graph.clone();
-    let start_point = node_map[&WETH_ADDRESS];
+    let start_point = node_map[&WETH_ADDR];
     let ring = tokio::task::spawn_blocking(move || {
         let graph_ref: &DiGraph<Address, GraphWeightInfo> = &g;
         let ring = find_arbitrage_opportunity(graph_ref, start_point, |edge| edge.weight().ret);
@@ -434,7 +434,7 @@ pub fn calculate_best_input(min_input: U256, max_input: U256, steps: &[SwapStep]
 fn calculate_output(amount_in: U256, steps: &[SwapStep]) -> U256 {
     let mut amount_out = amount_in;
     for step in steps.iter() {
-        amount_out = get_amount_out_uniswap_v2(amount_out, step.reserve_in, step.reserve_out);
+        amount_out = calculate_amount_out_uniswap_v2(amount_out, step.reserve_in, step.reserve_out);
     }
     amount_out
 }

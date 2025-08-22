@@ -10,9 +10,9 @@ use alloy::{
 use rust_core::{
     base::{AMM, TokenMapper},
     calculate_best_input,
-    consts::{TEST_WETH_USDT_POOL, WETH_ADDRESS},
+    consts::{TEST_WETH_USDT_POOL, WETH_ADDR},
     error::Result,
-    estimate_flash_arbitrage_gas_cost, execute_flash_arbitrage, find_arbitrage, get_pair_address,
+    estimate_flash_arbitrage_gas_cost, execute_flash_arbitrage, find_arbitrage, get_token_pair_address,
 };
 use tokio::time::interval;
 
@@ -36,9 +36,9 @@ async fn main() -> Result<()> {
     step.tick().await;
     let executor_addr: Address = dotenv::var("EXECUTOR_ADDR").unwrap().parse().unwrap();
     let mut uniswap_pairs =
-        get_pair_address(&provider, AMM::Uniswap, token_mapper.get_pairs()).await?;
+        get_token_pair_address(&provider, AMM::Uniswap, token_mapper.get_pairs()).await?;
     let mut sushiswap_pairs =
-        get_pair_address(&provider, AMM::Sushiswap, token_mapper.get_pairs()).await?;
+        get_token_pair_address(&provider, AMM::Sushiswap, token_mapper.get_pairs()).await?;
     uniswap_pairs.append(&mut sushiswap_pairs);
     let full_pairs = uniswap_pairs;
 
@@ -53,7 +53,7 @@ async fn main() -> Result<()> {
                 &provider,
                 executor_addr,
                 TEST_WETH_USDT_POOL,
-                WETH_ADDRESS,
+                WETH_ADDR,
                 &path,
                 best_amount_in,
             )
@@ -64,7 +64,7 @@ async fn main() -> Result<()> {
                         &provider,
                         executor_addr,
                         TEST_WETH_USDT_POOL,
-                        WETH_ADDRESS,
+                        WETH_ADDR,
                         &path,
                         best_amount_in,
                     )
